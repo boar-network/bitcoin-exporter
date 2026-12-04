@@ -3,10 +3,39 @@ Changes to the project.
 
 ## [Unreleased]
 
+### Fixed
+- Fix log level used for exception ([#42][issue-42])
+
+[issue-42]: https://github.com/jvstein/bitcoin-prometheus-exporter/issues/42
+
+
+## [0.9.0] - 2025-09-24
+
+### Changed
+- Exporter now exits cleanly on SIGTERM. SIGINT now exits with a non-zero code. ([#38][pr-38])
+- Username and password are now properly handled when they contain URL reserved characters. ([#40][issue-40])
+
+[pr-38]: https://github.com/jvstein/bitcoin-prometheus-exporter/pull/38
+[issue-40]: https://github.com/jvstein/bitcoin-prometheus-exporter/issues/40
+
+
+## [0.8.0] - 2025-06-25
+
+BREAKING CHANGE: The `bitcoin_ban_created` and `bitcoin_banned_until` metrics are now disabled by default. Re-enable,
+if desired, using `BAN_ADDRESS_METRICS=true`.
+
 ### Changed
 - Update docker base image to be fully qualifed for better podman support ([#25][pr-25])
+- Add metric for minimum fee ([#31][pr-31])
+- Upgrade to Python 3.13
+- Remove support for s390x docker image
+- Disable per-address metrics for banned peers. Add `bitcoin_banned_peers` metric for summary information. ([#13][issue-13])
+- Remove unused `RETRIES` variable ([#36][issue-36])
 
 [pr-25]: https://github.com/jvstein/bitcoin-prometheus-exporter/pull/25
+[pr-31]: https://github.com/jvstein/bitcoin-prometheus-exporter/pull/31
+[issue-13]: https://github.com/jvstein/bitcoin-prometheus-exporter/issues/13
+[issue-36]: https://github.com/jvstein/bitcoin-prometheus-exporter/issues/36
 
 
 ## [0.7.0] - 2022-01-14
@@ -169,7 +198,9 @@ as-is in the first commit.
 
 [python-bitcoinlib]: https://github.com/petertodd/python-bitcoinlib
 
-[Unreleased]: https://github.com/jvstein/bitcoin-prometheus-exporter/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/jvstein/bitcoin-prometheus-exporter/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/jvstein/bitcoin-prometheus-exporter/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/jvstein/bitcoin-prometheus-exporter/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/jvstein/bitcoin-prometheus-exporter/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/jvstein/bitcoin-prometheus-exporter/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jvstein/bitcoin-prometheus-exporter/compare/v0.4.0...v0.5.0

@@ -1,13 +1,12 @@
-FROM docker.io/library/python:3.8-alpine3.15
+FROM docker.io/library/python:3.13-alpine
 
-LABEL org.opencontainers.image.title "bitcoin-prometheus-exporter"
-LABEL org.opencontainers.image.description "Prometheus exporter for bitcoin nodes"
+LABEL org.opencontainers.image.title="bitcoin-prometheus-exporter"
+LABEL org.opencontainers.image.description="Prometheus exporter for bitcoin nodes"
 
 # Dependencies for python-bitcoinlib and sanity check.
 RUN apk --no-cache add \
       binutils \
-      libressl-dev \
-      openssl-dev && \
+      libressl-dev && \
     python -c "import ctypes, ctypes.util; ctypes.cdll.LoadLibrary('/usr/lib/libssl.so')"
 
 RUN pip install --no-cache-dir \
@@ -16,7 +15,7 @@ RUN pip install --no-cache-dir \
         riprova
 
 RUN mkdir -p /monitor
-ADD ./bitcoind-monitor.py /monitor
+COPY --chmod=555 ./bitcoind-monitor.py /monitor
 
 USER nobody
 

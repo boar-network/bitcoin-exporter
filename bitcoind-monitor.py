@@ -4,7 +4,7 @@
 # An exporter for Prometheus and Bitcoin Core.
 #
 # Copyright 2018 Kevin M. Gallagher
-# Copyright 2019,2020 Jeff Stein
+# Copyright 2019-2024 Jeff Stein
 #
 # Published at https://github.com/jvstein/bitcoin-prometheus-exporter
 # Licensed under BSD 3-clause (see LICENSE).
@@ -14,6 +14,7 @@
 #   python-bitcoinlib: LGPLv3
 #   riprova: MIT
 
+import base64
 import json
 import logging
 import time
@@ -63,6 +64,9 @@ BITCOIN_MEMPOOL_SIZE = Gauge(
     "bitcoin_mempool_size", "Number of unconfirmed transactions in mempool"
 )
 BITCOIN_MEMPOOL_USAGE = Gauge("bitcoin_mempool_usage", "Total memory usage for the mempool")
+BITCOIN_MEMPOOL_MINFEE = Gauge(
+    "bitcoin_mempool_minfee", "Minimum fee rate in BTC/kB for tx to be accepted in mempool"
+)
 BITCOIN_MEMPOOL_UNBROADCAST = Gauge(
     "bitcoin_mempool_unbroadcast", "Number of transactions waiting for acknowledgment"
 )
@@ -98,12 +102,17 @@ BITCOIN_LATEST_BLOCK_FEE = Gauge(
     "bitcoin_latest_block_fee", "Total fee to process the latest block"
 )
 
-BITCOIN_BAN_CREATED = Gauge(
-    "bitcoin_ban_created", "Time the ban was created", labelnames=["address", "reason"]
-)
-BITCOIN_BANNED_UNTIL = Gauge(
-    "bitcoin_banned_until", "Time the ban expires", labelnames=["address", "reason"]
-)
+BAN_ADDRESS_METRICS = os.environ.get("BAN_ADDRESS_METRICS", "false").lower() == "true"
+BITCOIN_BANNED_PEERS = Gauge("bitcoin_banned_peers", "Number of peers that have been banned")
+BITCOIN_BAN_CREATED = None
+BITCOIN_BANNED_UNTIL = None
+if BAN_ADDRESS_METRICS:
+    BITCOIN_BAN_CREATED = Gauge(
+        "bitcoin_ban_created", "Time the ban was created", labelnames=["address", "reason"]
+    )
+    BITCOIN_BANNED_UNTIL = Gauge(
+        "bitcoin_banned_until", "Time the ban expires", labelnames=["address", "reason"]
+    )
 
 BITCOIN_SERVER_VERSION = Gauge("bitcoin_server_version", "The server version")
 BITCOIN_PROTOCOL_VERSION = Gauge("bitcoin_protocol_version", "The protocol version of the server")
@@ -135,7 +144,6 @@ HASHPS_BLOCKS = [int(b) for b in os.environ.get("HASHPS_BLOCKS", "-1,1,120").spl
 SMART_FEES = [int(f) for f in os.environ.get("SMARTFEE_BLOCKS", "2,3,5,20").split(",") if f != ""]
 METRICS_ADDR = os.environ.get("METRICS_ADDR", "")  # empty = any address
 METRICS_PORT = int(os.environ.get("METRICS_PORT", "9332"))
-RETRIES = int(os.environ.get("RETRIES", 5))
 TIMEOUT = int(os.environ.get("TIMEOUT", 30))
 RATE_LIMIT_SECONDS = int(os.environ.get("RATE_LIMIT", 5))
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO")
@@ -157,6 +165,22 @@ def error_evaluator(e: Exception) -> bool:
     return isinstance(e, RETRY_EXCEPTIONS)
 
 
+class UsernamePasswordProxy(Proxy):
+    def __init__(self, *args, username=None, password=None, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+
+        # Modify the authentication header used by the underlying Proxy class.
+        if username and password:
+            authpair = f"{username}:{password}".encode("utf-8")
+            authheader = b"Basic " + base64.b64encode(authpair)
+
+            # Try to make the name mangling resilient to class name changes.
+            key = next((k for k in self.__dict__.keys() if k.endswith("__auth_header")), None)
+            if not key:
+                raise Exception("Failed to find __auth_header in base class")
+            self.__dict__[key] = authheader
+
+
 @lru_cache(maxsize=1)
 def rpc_client_factory():
     # Configuration is done in this order of precedence:
@@ -174,12 +198,19 @@ def rpc_client_factory():
         return lambda: Proxy(btc_conf_file=BITCOIN_CONF_PATH, timeout=TIMEOUT)
     else:
         host = BITCOIN_RPC_HOST
-        host = "{}:{}@{}".format(BITCOIN_RPC_USER, BITCOIN_RPC_PASSWORD, host)
         if BITCOIN_RPC_PORT:
             host = "{}:{}".format(host, BITCOIN_RPC_PORT)
-        service_url = "{}://{}".format(BITCOIN_RPC_SCHEME, host)
+        service_url = f"{BITCOIN_RPC_SCHEME}://{host}"
         logger.info("Using environment configuration")
-        return lambda: Proxy(service_url=service_url, timeout=TIMEOUT)
+
+        # The underlying library can't parse the service_url parameter if the username or password
+        # are encoded. The subclass modifies the header directly instead.
+        return lambda: UsernamePasswordProxy(
+            service_url=service_url,
+            username=BITCOIN_RPC_USER,
+            password=BITCOIN_RPC_PASSWORD,
+            timeout=TIMEOUT
+        )
 
 
 def rpc_client():
@@ -297,13 +328,17 @@ def refresh_metrics() -> None:
     for hashps_block in HASHPS_BLOCKS:
         do_hashps_gauge(hashps_block)
 
-    for ban in banned:
-        BITCOIN_BAN_CREATED.labels(
-            address=ban["address"], reason=ban.get("ban_reason", "manually added")
-        ).set(ban["ban_created"])
-        BITCOIN_BANNED_UNTIL.labels(
-            address=ban["address"], reason=ban.get("ban_reason", "manually added")
-        ).set(ban["banned_until"])
+    BITCOIN_BANNED_PEERS.set(len(banned))
+    if BAN_ADDRESS_METRICS:
+        for ban in banned:
+            if BITCOIN_BAN_CREATED:
+                BITCOIN_BAN_CREATED.labels(
+                    address=ban["address"], reason=ban.get("ban_reason", "manually added")
+                ).set(ban["ban_created"])
+            if BITCOIN_BANNED_UNTIL:
+                BITCOIN_BANNED_UNTIL.labels(
+                    address=ban["address"], reason=ban.get("ban_reason", "manually added")
+                ).set(ban["banned_until"])
 
     if networkinfo["warnings"]:
         BITCOIN_WARNINGS.inc()
@@ -322,6 +357,7 @@ def refresh_metrics() -> None:
     BITCOIN_MEMPOOL_BYTES.set(mempool["bytes"])
     BITCOIN_MEMPOOL_SIZE.set(mempool["size"])
     BITCOIN_MEMPOOL_USAGE.set(mempool["usage"])
+    BITCOIN_MEMPOOL_MINFEE.set(mempool["mempoolminfee"])
     if "unbroadcastcount" in mempool:
         BITCOIN_MEMPOOL_UNBROADCAST.set(mempool["unbroadcastcount"])
 
@@ -342,9 +378,11 @@ def refresh_metrics() -> None:
     BITCOIN_RPC_ACTIVE.set(len(rpcinfo["active_commands"]) - 1)
 
 
-def sigterm_handler(signal, frame) -> None:
-    logger.critical("Received SIGTERM. Exiting.")
-    sys.exit(0)
+def signal_handler(signum, frame) -> None:
+    signame = signal.Signals(signum).name
+    exit_code = 128 + signum
+    logger.critical(f"Received {signame}. Exiting.")
+    sys.exit(exit_code)
 
 
 def exception_count(e: Exception) -> None:
@@ -361,8 +399,9 @@ def main():
     logging.Formatter.converter = time.gmtime
     logger.setLevel(LOG_LEVEL)
 
-    # Handle SIGTERM gracefully.
-    signal.signal(signal.SIGTERM, sigterm_handler)
+    # Handle signals gracefully.
+    signal.signal(signal.SIGTERM, signal_handler)
+    signal.signal(signal.SIGINT, signal_handler)
 
     app = make_wsgi_app()
 
@@ -380,13 +419,13 @@ def main():
         try:
             refresh_metrics()
         except riprova.exceptions.RetryError as e:
-            logger.error("Refresh failed during retry. Cause: " + str(e))
+            logger.exception("Refresh failed during retry.")
             exception_count(e)
         except JSONRPCError as e:
-            logger.debug("Bitcoin RPC error refresh", exc_info=True)
+            logger.exception("Bitcoin RPC error refresh", exc_info=True)
             exception_count(e)
         except json.decoder.JSONDecodeError as e:
-            logger.error("RPC call did not return JSON. Bad credentials? " + str(e))
+            logger.exception("RPC call did not return JSON. Bad credentials?")
             sys.exit(1)
 
         duration = datetime.now() - process_start
